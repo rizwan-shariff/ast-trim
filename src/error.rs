@@ -42,6 +42,18 @@ pub enum AstTrimError {
     #[error("MCP error: {0}")]
     Mcp(String),
 
+    /// Error in MCP server transport/service.
+    #[error("MCP transport error: {0}")]
+    McpTransport(String),
+
+    /// Requested target file(s) not found in repository.
+    #[error("Target file(s) not found in repository: {0}")]
+    TargetNotFound(String),
+
+    /// Requested target file(s) could not fit within token budget.
+    #[error("Target file(s) exceed token budget: {0}")]
+    TargetBudgetExceeded(String),
+
     /// Invalid CLI argument or configuration.
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
