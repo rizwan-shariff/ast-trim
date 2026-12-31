@@ -6,7 +6,7 @@
 //! # Features
 //! - Multi-threaded repository walking with `.gitignore` support
 //! - Fast token counting via `tiktoken-rs` (cl100k_base encoding)
-//! - Tree-sitter based parsing for Rust, Python, TypeScript/JavaScript
+//! - Tree-sitter based parsing for Rust, Python, TypeScript, and TSX
 //! - Dependency graph construction with `petgraph`
 //! - Token-budget aware compression (signatures + docstrings)
 //! - Model Context Protocol (MCP) server for LLM integration
@@ -30,11 +30,16 @@
 //! ```
 
 pub mod error;
+pub mod parser;
 pub mod tokenizer;
 pub mod walker;
 
 // Re-export commonly used types
 pub use error::{AstTrimError, Result};
+pub use parser::{
+    CompressionMode, ItemKind, LanguageParser, ParsedFile, ParsedItem, compress_source, parse_file,
+    parse_source,
+};
 pub use tokenizer::{
     DEFAULT_ENCODING, TokenCount, TokenizerConfig, count_tokens, count_tokens_batch,
     estimate_tokens, init_tokenizer,
