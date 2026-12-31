@@ -243,7 +243,7 @@ impl DependencyGraph {
     }
 }
 
-fn normalize_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn normalize_path(path: &Path) -> Result<PathBuf> {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {

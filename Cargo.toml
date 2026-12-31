@@ -15,7 +15,7 @@ categories = ["command-line-utilities", "development-tools", "parsing"]
 [dependencies]
 # CLI
 clap = { version = "4.5", features = ["derive", "env", "help"] }
-console = "0.15"
+tokio = { version = "1.40", features = ["rt", "signal", "macros"] }
 
 # Parallel file walking with .gitignore support
 ignore = "0.4"
@@ -31,11 +31,12 @@ thiserror = "1.0"
 once_cell = "1.19"
 
 # MCP server
-rmcp = { version = "0.2", features = ["server"] }
+rmcp = { version = "0.2", features = ["server", "transport-io", "client"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+schemars = "0.8"
 
 # Logging
 tracing = "0.1"

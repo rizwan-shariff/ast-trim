@@ -32,6 +32,7 @@
 pub mod budget;
 pub mod error;
 pub mod graph;
+pub mod mcp;
 pub mod parser;
 pub mod tokenizer;
 pub mod walker;
@@ -40,6 +41,9 @@ pub mod walker;
 pub use budget::{BudgetItem, BudgetResult, prune_to_budget, prune_with_counter};
 pub use error::{AstTrimError, Result};
 pub use graph::{DependencyGraph, FileNode, GraphFile, RankedNode};
+pub use mcp::{
+    CompressRepoConfig, CompressRepoResult, CompressionStrategy, OutputFormat, run_mcp_server,
+};
 pub use parser::{
     CompressionMode, ItemKind, LanguageParser, ParsedFile, ParsedItem, compress_source, parse_file,
     parse_source,

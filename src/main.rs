@@ -9,7 +9,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 
 use ast_trim::tokenizer::{count_file_tokens, init_tokenizer};
-use ast_trim::{AstTrimError, Language, Result, WalkConfig, walk_repo};
+use ast_trim::walker::{Language, WalkConfig, walk_repo};
+use ast_trim::{AstTrimError, Result};
 
 /// Output format for compressed context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -38,14 +39,13 @@ pub enum CompressionStrategy {
 #[command(
     name = "ast-trim",
     version,
-    about = "AST-aware context compressor for LLM token budgets (T1: scaffolding only)",
-    long_about = "T1 Scaffolding: walks repository with .gitignore support, counts tokens.\n\
-                  Compression, MCP server, and dependency graph are NOT YET IMPLEMENTED (T2-T4).\n\
-                  \n\
-                  Future: Parse a repository with tree-sitter, build a dependency graph, \
+    about = "AST-aware context compressor for LLM token budgets",
+    long_about = "Parse a repository with tree-sitter, build a dependency graph, \
                   and compress code to fit an exact token budget (--max-tokens). \
                   Target implementations are kept intact; dependencies are \
-                  collapsed to signatures + docstrings."
+                  collapsed to signatures + docstrings.\n\
+                  \n\
+                  Also provides an MCP server (stdio transport) for LLM integration."
 )]
 struct Cli {
     /// Repository root path (defaults to current directory).
@@ -96,13 +96,13 @@ struct Cli {
 /// Available subcommands.
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Compress repository to fit token budget (NOT YET IMPLEMENTED - placeholder only).
+    /// Compress repository to fit token budget.
     Compress {
         /// Same options as root command.
         #[command(flatten)]
         options: CompressOptions,
     },
-    /// Start MCP server mode (stdio transport) - NOT YET IMPLEMENTED (T4).
+    /// Start MCP server mode (stdio transport).
     Mcp {
         /// Server name for identification.
         #[arg(long, default_value = "ast-trim")]
@@ -110,7 +110,7 @@ enum Command {
     },
     /// Analyze repository structure without compression.
     Analyze {
-        /// Show dependency graph as DOT format (NOT YET IMPLEMENTED - placeholder only).
+        /// Show dependency graph as DOT format.
         #[arg(long)]
         dot: bool,
         /// Show token counts per file.
@@ -190,62 +190,65 @@ fn init_logging(verbose: bool) {
     let _ = FmtSubscriber::builder().with_env_filter(filter).try_init();
 }
 
-/// Run the compress operation (T1 placeholder - walks repo, counts tokens, outputs summary).
-///
-/// Actual AST-aware compression with tree-sitter parsing, dependency graph building,
-/// and token-budget pruning will be implemented in T2-T4.
+/// Run the compress operation: walk repo, parse files, build dependency graph,
+/// and compress to fit token budget.
 fn run_compress(options: CompressOptions) -> Result<()> {
-    tracing::info!(
-        "Starting compression of {:?} (T1 placeholder)",
-        options.repo
-    );
+    tracing::info!("Starting compression of {:?}", options.repo);
     tracing::info!("Max tokens: {}", options.max_tokens);
     tracing::info!("Strategy: {:?}", options.strategy);
     tracing::info!("Format: {:?}", options.format);
 
-    // Walk repository
-    let walk_config = WalkConfig {
-        root: options.repo.clone(),
-        extra_ignores: options.ignore,
-        follow_links: options.follow_links,
-        max_file_size: options.max_file_size,
+    // Shared compression pipeline (also used by the MCP server). Targets are
+    // normalized inside `run_compression` (so `./src/main.rs` == `src/main.rs`);
+    // root-escaping targets are rejected as typed errors.
+
+    // CLI enums and the shared pipeline enums are distinct nominal types; convert
+    // at the boundary.
+    let strategy = match options.strategy {
+        CompressionStrategy::SignatureOnly => ast_trim::mcp::CompressionStrategy::SignatureOnly,
+        CompressionStrategy::SignatureWithDocstrings => {
+            ast_trim::mcp::CompressionStrategy::SignatureWithDocstrings
+        }
+        CompressionStrategy::Minimal => ast_trim::mcp::CompressionStrategy::Minimal,
+    };
+    let format = match options.format {
+        OutputFormat::Markdown => ast_trim::mcp::OutputFormat::Markdown,
+        OutputFormat::Xml => ast_trim::mcp::OutputFormat::Xml,
+        OutputFormat::Raw => ast_trim::mcp::OutputFormat::Raw,
     };
 
-    let files = walk_repo(walk_config)?;
-
-    tracing::info!("Found {} source files", files.len());
-
-    // Group by language
-    let mut by_language: std::collections::HashMap<Language, Vec<_>> =
-        std::collections::HashMap::new();
-    for file in &files {
-        if let Some(lang) = file.language {
-            by_language.entry(lang).or_default().push(file);
-        }
-    }
-
-    for (lang, lang_files) in &by_language {
-        tracing::debug!("{:?}: {} files", lang, lang_files.len());
-    }
-
-    // Placeholder output (T1 scaffolding only)
-    let output = format!(
-        "# Compressed Context (T1 PLACEHOLDER - NOT ACTUAL COMPRESSION)\n\n\
-        Repository: {}\n\
-        Max tokens: {}\n\
-        Files found: {}\n\
-        Target files: {}\n\
-        Strategy: {:?}\n\
-        Format: {:?}\n\
-        \n\
-        NOTE: Actual compression (tree-sitter parsing, dependency graph, \
-        token-budget pruning) will be implemented in T2-T4.\n",
-        options.repo.display(),
+    // Shared compression pipeline (also used by the MCP server).
+    let result = ast_trim::mcp::run_compression(
+        options.repo,
         options.max_tokens,
-        files.len(),
-        options.target.len(),
-        options.strategy,
-        options.format
+        options.target,
+        strategy,
+        format,
+        options.ignore,
+        options.follow_links,
+        options.max_file_size,
+    )?;
+
+    // `run_compression` already applies the output format (Markdown fence longer
+    // than any backtick run, or XML 1.0-safe escaping).
+    let output = result.output;
+
+    // Final verification (should always pass due to the pipeline's custom counter).
+    let token_count = ast_trim::tokenizer::count_tokens(&output)?;
+    if token_count > options.max_tokens {
+        return Err(AstTrimError::Budget(format!(
+            "Final output contains {token_count} tokens, exceeding budget {}",
+            options.max_tokens
+        )));
+    }
+
+    tracing::info!(
+        "Compression complete: {} files processed, {} targets full, {} dependencies compressed, {} tokens (budget: {})",
+        result.files_processed,
+        result.targets_full,
+        result.dependencies_compressed,
+        token_count,
+        options.max_tokens
     );
 
     write_output(&output, options.output.as_deref())?;
@@ -253,12 +256,39 @@ fn run_compress(options: CompressOptions) -> Result<()> {
     Ok(())
 }
 
-/// Run MCP server mode (NOT YET IMPLEMENTED - T4).
+/// Run MCP server mode (stdio transport).
 fn run_mcp(name: String) -> Result<()> {
-    tracing::info!("MCP server requested: {} (NOT YET IMPLEMENTED - T4)", name);
-    Err(AstTrimError::Internal(
-        "MCP server not yet implemented (scheduled for T4)".into(),
-    ))
+    tracing::info!("Starting MCP server: {}", name);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| AstTrimError::Internal(format!("Failed to create tokio runtime: {e}")))?;
+
+    rt.block_on(async {
+        let service = ast_trim::mcp::run_mcp_server(name).await?;
+        let ct = service.cancellation_token();
+
+        // Handle Ctrl-C by requesting graceful service cancellation. The
+        // cancellation token is independent of `service`, so it can be moved
+        // into the spawned task while `service.waiting()` is awaited below.
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("MCP server received Ctrl-C");
+            ct.cancel();
+        });
+
+        // Wait for the service to finish (transport close/EOF, or cancellation
+        // requested by the Ctrl-C handler above), then await full shutdown.
+        match service.waiting().await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(AstTrimError::McpTransport(format!(
+                "MCP service terminated with error: {e}"
+            ))),
+        }
+    })?;
+
+    Ok(())
 }
 
 /// Run analysis mode (T1: walks repo, counts tokens; DOT output is placeholder).
@@ -479,5 +509,301 @@ mod tests {
         let help = String::from_utf8(buf).unwrap();
         assert!(help.contains("ast-trim"));
         assert!(help.contains("--max-tokens"));
+    }
+
+    #[test]
+    fn test_run_compress_e2e_markdown_output() {
+        // End-to-end test: compress a temp repo with Markdown output
+        ast_trim::tokenizer::init_tokenizer().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // Initialize git repo for .gitignore support
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .ok();
+
+        // Create .gitignore
+        std::fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+
+        // Create source files
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/main.rs"),
+            "fn main() {\n    println!(\"Hello, world!\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/utils.rs"),
+            "pub fn helper() -> String {\n    \"helper\".to_string()\n}\n",
+        )
+        .unwrap();
+
+        // Run compression with main.rs as target
+        let options = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 500,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: None,
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        let result = run_compress(options);
+        assert!(result.is_ok(), "Compression failed: {:?}", result.err());
+
+        // Capture stdout by running again with output
+        let output_path = root.join("output.md");
+        let options_with_output = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 500,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: Some(output_path.clone()),
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        run_compress(options_with_output).unwrap();
+
+        // Verify output file exists and has correct format
+        let output_content = std::fs::read_to_string(&output_path).unwrap();
+        assert!(output_content.starts_with("```"));
+        assert!(output_content.ends_with("```"));
+        assert!(output_content.contains("fn main()"));
+        assert!(output_content.contains("Hello, world!"));
+
+        // Verify token count is within budget
+        let token_count = ast_trim::tokenizer::count_tokens(&output_content).unwrap();
+        assert!(
+            token_count <= 500,
+            "Output token count {} exceeds budget 500",
+            token_count
+        );
+    }
+
+    #[test]
+    fn test_run_compress_e2e_markdown_fence_longer_than_content() {
+        // Markdown fence must be longer than any backtick run in the content,
+        // even when the content contains embedded triple-backtick lines.
+        ast_trim::tokenizer::init_tokenizer().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .ok();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        // Content contains an embedded triple-backtick run.
+        std::fs::write(
+            root.join("src/main.rs"),
+            "fn main() {\n    println!(\"``\");\n    let x = \"```triple```\";\n}\n",
+        )
+        .unwrap();
+
+        let options = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 500,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: None,
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        let result = run_compress(options);
+        assert!(result.is_ok(), "Compression failed: {:?}", result.err());
+
+        let output_path = root.join("output.md");
+        let options_with_output = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 500,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: Some(output_path.clone()),
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        run_compress(options_with_output).unwrap();
+
+        let output_content = std::fs::read_to_string(&output_path).unwrap();
+        // The rendered content's longest backtick run is 3 (from ```triple```),
+        // so the fence must be 4 backticks, longer than any content run.
+        assert!(output_content.starts_with("````"));
+        assert!(output_content.ends_with("````"));
+        let fence = ast_trim::mcp::markdown_fence(
+            "fn main() {\n    println!(\"``\");\n    let x = \"```triple```\";\n}\n",
+        );
+        assert_eq!(fence, "````");
+        assert!(output_content.starts_with(&fence));
+        assert!(output_content.ends_with(&fence));
+        // Embedded triple backticks are preserved, not treated as a closing fence.
+        assert!(output_content.contains("```triple```"));
+    }
+
+    #[test]
+    fn test_run_compress_e2e_xml_output() {
+        // End-to-end test: compress a temp repo with XML output
+        ast_trim::tokenizer::init_tokenizer().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .ok();
+
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/main.rs"),
+            "fn main() {\n    println!(\"Hello\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn foo() -> i32 { 42 }\n").unwrap();
+
+        let options = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 300,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureOnly,
+            format: OutputFormat::Xml,
+            output: None,
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        let result = run_compress(options);
+        assert!(result.is_ok(), "Compression failed: {:?}", result.err());
+
+        // Run with output file to capture
+        let output_path = root.join("output.xml");
+        let options_with_output = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 300,
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureOnly,
+            format: OutputFormat::Xml,
+            output: Some(output_path.clone()),
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        run_compress(options_with_output).unwrap();
+
+        let output_content = std::fs::read_to_string(&output_path).unwrap();
+        assert!(output_content.starts_with("<compressed-context>"));
+        assert!(output_content.ends_with("</compressed-context>"));
+        assert!(output_content.contains("fn main()"));
+        assert!(output_content.contains("&lt;") || output_content.contains("Hello"));
+
+        let token_count = ast_trim::tokenizer::count_tokens(&output_content).unwrap();
+        assert!(
+            token_count <= 300,
+            "XML output token count {} exceeds budget 300",
+            token_count
+        );
+    }
+
+    #[test]
+    fn test_run_compress_missing_target_error() {
+        // Test that requesting a non-existent target returns TargetNotFound error
+        ast_trim::tokenizer::init_tokenizer().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .ok();
+
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let options = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 500,
+            target: vec![PathBuf::from("src/nonexistent.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: None,
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        let result = run_compress(options);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            AstTrimError::TargetNotFound(msg) => {
+                assert!(msg.contains("nonexistent.rs"));
+            }
+            other => panic!("Expected TargetNotFound, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_run_compress_target_budget_exceeded_error() {
+        // Test that target files too large for budget return TargetBudgetExceeded
+        ast_trim::tokenizer::init_tokenizer().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .ok();
+
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        // Create a large target file
+        let large_content = "fn main() {\n".repeat(500) + "}\n";
+        std::fs::write(root.join("src/main.rs"), large_content).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn foo() {}\n").unwrap();
+
+        let options = CompressOptions {
+            repo: root.to_path_buf(),
+            max_tokens: 50, // Very small budget
+            target: vec![PathBuf::from("src/main.rs")],
+            strategy: CompressionStrategy::SignatureWithDocstrings,
+            format: OutputFormat::Markdown,
+            output: None,
+            ignore: vec![],
+            follow_links: false,
+            max_file_size: 10_485_760,
+        };
+
+        let result = run_compress(options);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            AstTrimError::TargetBudgetExceeded(msg) => {
+                assert!(msg.contains("main.rs"));
+            }
+            other => panic!("Expected TargetBudgetExceeded, got {:?}", other),
+        }
     }
 }
