@@ -20,4 +20,4 @@ Build a fast, multi-threaded Rust CLI and stdio MCP server that parses a reposit
 - [x] **T2 (deepseek-core):** Implement `src/parser/` with `tree-sitter` for Rust, Python, and TypeScript (full body vs. signature + docstring extraction) + unit tests.
 - [x] **T3 (deepseek-core):** Implement `src/graph.rs` (`petgraph` import resolution & centrality ranking) and `src/budget.rs` (strict `--max-tokens` pruning) + `proptest` invariants.
 - [x] **T4 (nemotron-builder):** Implement `src/mcp.rs` (stdio MCP server exposing `compress_repo` tool) and wire end-to-end CLI output formats (Markdown / XML).
-- [ ] **T5 (nemotron-builder):** Add `benches/compress_bench.rs` (`criterion`), GitHub Actions CI (`.github/workflows/ci.yml`), and a benchmark-backed `README.md`.
+- [x] **T5 (nemotron-builder):** Add `benches/compress_bench.rs` (`criterion`), GitHub Actions CI (`.github/workflows/ci.yml`), and a benchmark-backed `README.md`.
