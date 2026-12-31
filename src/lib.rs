@@ -29,13 +29,17 @@
 //! }
 //! ```
 
+pub mod budget;
 pub mod error;
+pub mod graph;
 pub mod parser;
 pub mod tokenizer;
 pub mod walker;
 
 // Re-export commonly used types
+pub use budget::{BudgetItem, BudgetResult, prune_to_budget, prune_with_counter};
 pub use error::{AstTrimError, Result};
+pub use graph::{DependencyGraph, FileNode, GraphFile, RankedNode};
 pub use parser::{
     CompressionMode, ItemKind, LanguageParser, ParsedFile, ParsedItem, compress_source, parse_file,
     parse_source,
